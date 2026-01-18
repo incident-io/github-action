@@ -1,0 +1,3 @@
+# Ignore false positive in bundled @actions/core dependency
+# This is a JSDoc example in the bundled dist/ file
+dist/index.js:generic-api-key:38208
