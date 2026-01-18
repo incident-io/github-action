@@ -1,0 +1,71 @@
+name: "incident.io Alert Dispatcher"
+description:
+  "Dispatch alerts to incident.io from GitHub Actions workflows and events"
+author: "incident.io"
+
+branding:
+  icon: "alert-circle"
+  color: "red"
+
+inputs:
+  incident-api-key:
+    description:
+      "API key for authenticating with incident.io (store as a secret)"
+    required: true
+  alert-title:
+    description:
+      "Title of the alert (supports template variables like {{repo}}, {{actor}},
+      {{event}})"
+    required: true
+  alert-description:
+    description:
+      "Detailed description of the alert (supports template variables)"
+    required: false
+    default: ""
+  severity:
+    description: "Alert severity level (info, warning, error, critical)"
+    required: false
+    default: "info"
+  severity-mapping:
+    description: "JSON mapping of GitHub severities to incident.io severity IDs"
+    required: false
+    default: "{}"
+  trigger-type:
+    description:
+      "Type of trigger: auto (detect automatically), workflow, custom, security,
+      deployment, or pr"
+    required: false
+    default: "auto"
+  custom-fields:
+    description:
+      "JSON object of additional custom fields to send to incident.io"
+    required: false
+    default: "{}"
+  deduplication-key:
+    description:
+      "Key for alert deduplication (supports template variables). Alerts with
+      the same key will be deduplicated"
+    required: false
+    default: ""
+  event-filters:
+    description:
+      'JSON configuration for filtering which events trigger alerts (e.g.,
+      {"labels": ["critical", "security"]})'
+    required: false
+    default: "{}"
+  template-variables:
+    description: "JSON object of additional custom template variables"
+    required: false
+    default: "{}"
+
+outputs:
+  alert-id:
+    description: "ID of the created alert in incident.io"
+  alert-url:
+    description: "URL to view the alert in incident.io dashboard"
+  alert-status:
+    description: "Status of the alert creation: success, skipped, or failed"
+
+runs:
+  using: "node24"
+  main: "dist/index.js"
