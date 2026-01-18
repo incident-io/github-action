@@ -1,0 +1,109 @@
+name: Data Quality Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      check_outcome:
+        description: "Data quality check outcome to simulate"
+        required: true
+        type: choice
+        options:
+          - success
+          - failure
+        default: "success"
+
+jobs:
+  check-data-quality:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate prerequisites
+        run: |
+          if [[ -z "${{ secrets.INCIDENT_IO_API_KEY }}" ]] || [[ -z "${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}" ]]; then
+            echo "❌ Missing required secrets for incident.io integration"
+            echo "   👉 Fix: See docs/SETUP.md Step 4"
+            exit 1
+          fi
+          echo "✅ Prerequisites validated"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Data Quality Checks
+        id: quality-check
+        env:
+          CHECK_OUTCOME: ${{ inputs.check_outcome }}
+        run: |
+          ./scripts/data-quality-check.sh
+        continue-on-error: true
+
+      - name: Extract check results
+        id: results
+        run: |
+          if [ "${{ steps.quality-check.outcome }}" = "failure" ]; then
+            echo "errors=5" >> $GITHUB_OUTPUT
+            echo "warning_count=12" >> $GITHUB_OUTPUT
+          else
+            echo "errors=0" >> $GITHUB_OUTPUT
+            echo "warning_count=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Alert on Quality Issues
+        if: steps.quality-check.outcome == 'failure'
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title:
+            "Data Quality Check Failed - Production Database Integrity"
+          alert-description: |
+            🔍 Automated data quality checks have detected issues in production data.
+
+            **Check Type:** Production Database Integrity
+            **Severity:** High
+            **Error Count:** ${{ steps.results.outputs.errors }}
+            **Warning Count:** ${{ steps.results.outputs.warning_count }}
+            **Repository:** ${{ github.repository }}
+            **Workflow Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            **Issues Detected:**
+            - Database integrity violations
+            - Orphaned payment records
+            - Invalid state transitions
+
+            **Action Required:**
+            1. Review data quality report in workflow logs
+            2. Identify root cause of data inconsistencies
+            3. Implement fixes and data cleanup
+            4. Re-run validation to confirm resolution
+
+            **Impact:** May affect payment processing accuracy
+
+          severity: "error"
+          deduplication-key: "data-quality-check-${{ github.repository }}"
+          custom-fields: |
+            {
+              "check_type": "data_quality",
+              "error_count": ${{ steps.results.outputs.errors }},
+              "warning_count": ${{ steps.results.outputs.warning_count }},
+              "service": "payment-api",
+              "team": "data-engineering",
+              "automated_check": true
+            }
+
+      - name: Resolve alert when checks pass
+        if: steps.quality-check.outcome == 'success'
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title:
+            "Data Quality Check Failed - Production Database Integrity"
+          alert-status: "resolved"
+          deduplication-key: "data-quality-check-${{ github.repository }}"
+
+      - name: Fail job if quality check failed
+        if: steps.quality-check.outcome == 'failure'
+        run: |
+          echo "❌ Data quality check failed - failing the job"
+          exit 1

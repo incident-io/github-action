@@ -1,0 +1,101 @@
+name: Alert on Critical PRs
+
+on:
+  pull_request:
+    types: [labeled, closed]
+
+jobs:
+  critical-pr-alert:
+    if: |
+      github.event.action == 'labeled' && (
+        github.event.label.name == 'critical' ||
+        github.event.label.name == 'hotfix' ||
+        github.event.label.name == 'urgent' ||
+        github.event.label.name == 'security'
+      )
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate prerequisites
+        run: |
+          if [[ -z "${{ secrets.INCIDENT_IO_API_KEY }}" ]] || [[ -z "${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}" ]]; then
+            echo "❌ Missing required secrets for incident.io integration"
+            echo "   👉 Fix: See docs/SETUP.md Step 4"
+            exit 1
+          fi
+          echo "✅ Prerequisites validated"
+
+      - name: Alert on Critical PR
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title:
+            "Critical PR Requires Review: ${{ github.event.pull_request.title }}"
+          alert-description: |
+            ⚠️ A critical pull request needs immediate review to unblock production work.
+
+            **PR:** [#${{ github.event.pull_request.number }}](${{ github.event.pull_request.html_url }}) - ${{ github.event.pull_request.title }}
+            **Author:** ${{ github.event.pull_request.user.login }}
+            **Labels:** ${{ join(github.event.pull_request.labels.*.name, ', ') }}
+            **Status:** ${{ github.event.pull_request.state }}
+
+            **Why this is critical:**
+            This PR is blocking production work or contains a hotfix for a live issue.
+
+            **SLA:** Please review within 1 hour
+
+            **Review Checklist:**
+            - [ ] Code quality and standards
+            - [ ] Test coverage
+            - [ ] Security implications
+            - [ ] Performance impact
+            - [ ] Breaking changes
+
+          severity: "error"
+          deduplication-key:
+            "critical-pr-${{ github.event.pull_request.number }}-${{
+            github.repository }}"
+          custom-fields: |
+            {
+              "pr_number": "${{ github.event.pull_request.number }}",
+              "pr_url": "${{ github.event.pull_request.html_url }}",
+              "author": "${{ github.event.pull_request.user.login }}",
+              "service": "payment-api",
+              "team": "payments-team",
+              "requires_urgent_review": true
+            }
+
+  resolve-critical-pr-alert:
+    if: |
+      github.event.action == 'closed' && (
+        contains(github.event.pull_request.labels.*.name, 'critical') ||
+        contains(github.event.pull_request.labels.*.name, 'hotfix') ||
+        contains(github.event.pull_request.labels.*.name, 'urgent') ||
+        contains(github.event.pull_request.labels.*.name, 'security')
+      )
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate prerequisites
+        run: |
+          if [[ -z "${{ secrets.INCIDENT_IO_API_KEY }}" ]] || [[ -z "${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}" ]]; then
+            echo "❌ Missing required secrets for incident.io integration"
+            echo "   👉 Fix: See docs/SETUP.md Step 4"
+            exit 1
+          fi
+          echo "✅ Prerequisites validated"
+
+      - name: Resolve Critical PR Alert
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title:
+            "Critical PR Requires Review: ${{ github.event.pull_request.title }}"
+          alert-status: "resolved"
+          deduplication-key:
+            "critical-pr-${{ github.event.pull_request.number }}-${{
+            github.repository }}"
