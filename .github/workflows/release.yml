@@ -1,0 +1,202 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version-type:
+        description: "Version bump type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: "patch"
+      explicit-version:
+        description:
+          "Or provide explicit version (e.g., 1.0.0) - overrides version-type"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run full validation
+        run: npm run all
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Determine new version
+        id: version
+        run: |
+          if [ -n "${{ inputs.explicit-version }}" ]; then
+            # Use explicit version
+            NEW_VERSION="${{ inputs.explicit-version }}"
+            npm version "$NEW_VERSION" --no-git-tag-version --allow-same-version
+          else
+            # Use version bump type
+            npm version "${{ inputs.version-type }}" --no-git-tag-version
+            NEW_VERSION=$(node -p "require('./package.json').version")
+          fi
+
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "New version: $NEW_VERSION"
+
+      - name: Rebuild dist/
+        run: npm run bundle
+
+      - name: Verify dist/ is up to date
+        run: |
+          if [ "$(git diff --ignore-space-at-eol --text dist/ | wc -l)" -gt "0" ]; then
+            echo "Error: dist/ directory has uncommitted changes after build"
+            git diff --text dist/
+            exit 1
+          fi
+
+      - name: Finalize CHANGELOG.md
+        id: changelog
+        run: |
+          NEW_VERSION="${{ steps.version.outputs.version }}"
+          RELEASE_DATE=$(date +%Y-%m-%d)
+
+          # Check if CHANGELOG.md exists
+          if [ ! -f CHANGELOG.md ]; then
+            echo "Error: CHANGELOG.md not found"
+            exit 1
+          fi
+
+          # Extract the Unreleased section for release notes
+          awk '/^## \[Unreleased\]/,/^## \[/ {
+            if (/^## \[Unreleased\]/) next
+            if (/^## \[/) exit
+            print
+          }' CHANGELOG.md > /tmp/release-notes.txt
+
+          # Replace "## [Unreleased]" with "## [NEW_VERSION] - DATE"
+          sed -i.bak "s/^## \[Unreleased\]/## [$NEW_VERSION] - $RELEASE_DATE/" CHANGELOG.md
+
+          # Add new Unreleased section at the top
+          awk -v new_section="\n## [Unreleased]\n" '
+            /^# Changelog/ {
+              print
+              while(getline && !/^$/) print
+              print new_section
+              next
+            }
+            {print}
+          ' CHANGELOG.md > /tmp/CHANGELOG.md.new
+
+          mv /tmp/CHANGELOG.md.new CHANGELOG.md
+          rm CHANGELOG.md.bak
+
+          echo "Finalized CHANGELOG.md:"
+          head -n 25 CHANGELOG.md
+
+      - name: Commit version bump and changelog
+        run: |
+          git add package.json package-lock.json dist/ CHANGELOG.md
+          git commit -m "Release v${{ steps.version.outputs.version }}"
+
+      - name: Create git tags
+        run: |
+          NEW_VERSION="${{ steps.version.outputs.version }}"
+
+          # Create specific version tag (annotated)
+          git tag -a "v$NEW_VERSION" -m "Release v$NEW_VERSION"
+
+          # Create/update major version tag (forced, annotated)
+          MAJOR=$(echo $NEW_VERSION | cut -d. -f1)
+          git tag -fa "v$MAJOR" -m "Update v$MAJOR tag to v$NEW_VERSION"
+
+          # Create/update minor version tag (forced, annotated)
+          MINOR=$(echo $NEW_VERSION | cut -d. -f1,2)
+          git tag -fa "v$MINOR" -m "Update v$MINOR tag to v$NEW_VERSION"
+
+          echo "Created tags: v$NEW_VERSION, v$MAJOR, v$MINOR"
+          git tag -l "v*"
+
+      - name: Push commits and tags
+        run: |
+          # Push the commit
+          git push origin main
+
+          # Push specific version tag
+          git push origin "v${{ steps.version.outputs.version }}"
+
+          # Force push moving tags
+          NEW_VERSION="${{ steps.version.outputs.version }}"
+          MAJOR=$(echo $NEW_VERSION | cut -d. -f1)
+          MINOR=$(echo $NEW_VERSION | cut -d. -f1,2)
+
+          git push origin "v$MAJOR" --force
+          git push origin "v$MINOR" --force
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NEW_VERSION="${{ steps.version.outputs.version }}"
+
+          # Prepare release notes
+          cat > /tmp/final-release-notes.md <<EOF
+          ## Changes
+
+          EOF
+
+          cat /tmp/release-notes.txt >> /tmp/final-release-notes.md
+
+          cat >> /tmp/final-release-notes.md <<EOF
+
+          ---
+
+          **Full Changelog**: https://github.com/${{ github.repository }}/blob/v$NEW_VERSION/CHANGELOG.md
+          EOF
+
+          # Create the release
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            gh release create "v$NEW_VERSION" \
+              --title "v$NEW_VERSION" \
+              --notes-file /tmp/final-release-notes.md \
+              --prerelease \
+              --latest=false
+          else
+            gh release create "v$NEW_VERSION" \
+              --title "v$NEW_VERSION" \
+              --notes-file /tmp/final-release-notes.md \
+              --latest
+          fi
+
+          echo "✅ Release v$NEW_VERSION created successfully!"
+          echo "Release URL: https://github.com/${{ github.repository }}/releases/tag/v$NEW_VERSION"

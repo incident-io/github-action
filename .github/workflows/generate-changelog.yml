@@ -1,0 +1,224 @@
+name: Generate Changelog Entry
+
+on:
+  pull_request:
+    types: [labeled, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  generate-changelog:
+    # Only run if labeled with "ready-for-changelog" or manually triggered
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'ready-for-changelog')
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          repository:
+            ${{ github.event.pull_request.head.repo.full_name ||
+            github.repository }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Get PR diff and metadata
+        id: pr-info
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ', ') }}
+        run: |
+          # Fetch main branch for comparison
+          git fetch origin main --depth=50
+
+          # Get PR diff against main (limit size for API)
+          git diff origin/main...HEAD > /tmp/pr.diff
+
+          # Check diff size and truncate if too large (Claude API has context limits)
+          DIFF_SIZE=$(wc -c < /tmp/pr.diff)
+          if [ "$DIFF_SIZE" -gt 100000 ]; then
+            echo "Warning: Diff is large ($DIFF_SIZE bytes), truncating to 100KB"
+            head -c 100000 /tmp/pr.diff > /tmp/pr.diff.tmp
+            mv /tmp/pr.diff.tmp /tmp/pr.diff
+            echo "" >> /tmp/pr.diff
+            echo "... [Diff truncated due to size]" >> /tmp/pr.diff
+          fi
+
+          # Save metadata for next step
+          {
+            echo "pr_number=$PR_NUMBER"
+            echo "pr_title=$PR_TITLE"
+            echo "pr_author=$PR_AUTHOR"
+            echo "pr_labels=$PR_LABELS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate changelog entry with Claude API
+        id: generate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PR_NUMBER: ${{ steps.pr-info.outputs.pr_number }}
+          PR_TITLE: ${{ steps.pr-info.outputs.pr_title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ steps.pr-info.outputs.pr_author }}
+          PR_LABELS: ${{ steps.pr-info.outputs.pr_labels }}
+        run: |
+          # Prepare Claude API prompt
+          cat > /tmp/prompt.txt <<EOF
+          You are generating a changelog entry for a GitHub Pull Request.
+
+          PR Information:
+          - Number: #$PR_NUMBER
+          - Title: $PR_TITLE
+          - Description: $PR_BODY
+          - Author: @$PR_AUTHOR
+          - Labels: $PR_LABELS
+
+          Code Changes:
+          EOF
+
+          cat /tmp/pr.diff >> /tmp/prompt.txt
+
+          cat >> /tmp/prompt.txt <<EOF
+
+          Generate a changelog entry following Keep a Changelog format (https://keepachangelog.com/).
+
+          Requirements:
+          1. Categorize changes as: Added, Changed, Deprecated, Removed, Fixed, or Security
+          2. Write 1-3 concise bullet points from user perspective (not implementation details)
+          3. Focus on WHAT changed, not HOW
+          4. Use present tense ("Add feature" not "Added feature")
+          5. Include PR number in parentheses: (PR #$PR_NUMBER)
+
+          Output ONLY the changelog entry in this format:
+
+          ### [Category]
+          - Brief description of change (PR #$PR_NUMBER)
+
+          Example output:
+          ### Added
+          - Support for custom alert templates in workflow configurations (PR #$PR_NUMBER)
+
+          ### Fixed
+          - Template rendering error when custom fields contain special characters (PR #$PR_NUMBER)
+          EOF
+
+          # Call Claude API
+          RESPONSE=$(curl -s https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $ANTHROPIC_API_KEY" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "content-type: application/json" \
+            -d "{
+              \"model\": \"claude-sonnet-4-5-20250929\",
+              \"max_tokens\": 2048,
+              \"messages\": [{
+                \"role\": \"user\",
+                \"content\": $(jq -Rs . /tmp/prompt.txt)
+              }]
+            }")
+
+          # Check for API errors
+          if echo "$RESPONSE" | jq -e '.error' > /dev/null; then
+            echo "Error: Claude API returned an error:"
+            echo "$RESPONSE" | jq '.error'
+            exit 1
+          fi
+
+          # Extract changelog entry from response
+          CHANGELOG_ENTRY=$(echo "$RESPONSE" | jq -r '.content[0].text')
+
+          # Save to file for next step
+          echo "$CHANGELOG_ENTRY" > /tmp/changelog-entry.txt
+
+          echo "Generated changelog entry:"
+          cat /tmp/changelog-entry.txt
+
+      - name: Update CHANGELOG.md
+        run: |
+          # Read the generated entry
+          CHANGELOG_ENTRY=$(cat /tmp/changelog-entry.txt)
+
+          # Check if CHANGELOG.md exists
+          if [ ! -f CHANGELOG.md ]; then
+            echo "Error: CHANGELOG.md not found"
+            exit 1
+          fi
+
+          # Create a temporary file with the updated changelog
+          awk -v entry="$CHANGELOG_ENTRY" '
+            /^## \[Unreleased\]/ {
+              print
+              print ""
+              print entry
+              next
+            }
+            {print}
+          ' CHANGELOG.md > /tmp/CHANGELOG.md.new
+
+          # Replace the original file
+          mv /tmp/CHANGELOG.md.new CHANGELOG.md
+
+          echo "Updated CHANGELOG.md:"
+          head -n 20 CHANGELOG.md
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Auto-fix terminology with textlint
+        run: |
+          echo "Running textlint auto-fix on CHANGELOG.md..."
+
+          # Try to auto-fix terminology issues
+          npx textlint --fix CHANGELOG.md || true
+
+          # Check if there are any remaining unfixable issues
+          if ! npx textlint CHANGELOG.md; then
+            echo ""
+            echo "⚠️ Textlint found issues that could not be auto-fixed."
+            echo "Please review the errors above and manually fix them before merging."
+            exit 1
+          fi
+
+          echo "✅ Changelog terminology validated and auto-fixed!"
+
+      - name: Commit and push changelog
+        run: |
+          git add CHANGELOG.md
+
+          # Check if there are changes to commit
+          if git diff --staged --quiet; then
+            echo "No changes to commit (changelog entry may already exist)"
+            exit 0
+          fi
+
+          git commit -m "Add changelog entry for PR #${{ steps.pr-info.outputs.pr_number }}"
+          git push
+
+      - name: Comment on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: '✅ Changelog entry generated, validated with textlint, and committed. Please review the changes in `CHANGELOG.md`.'
+            });
