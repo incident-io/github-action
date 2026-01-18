@@ -1,0 +1,68 @@
+name: "incident.io Alert Dispatcher"
+description:
+  "Dispatch alerts to incident.io from GitHub Actions workflows and events"
+author: "incident.io"
+
+branding:
+  icon: "alert-circle"
+  color: "red"
+
+inputs:
+  api-key:
+    description:
+      "API key for authenticating with incident.io (store as a secret)"
+    required: true
+  alert-source-id:
+    description:
+      "Alert source configuration ID from incident.io (create an alert source in
+      your incident.io dashboard)"
+    required: true
+  alert-title:
+    description:
+      "Title of the alert. Use GitHub's expression syntax for dynamic values"
+    required: true
+  alert-description:
+    description:
+      "Detailed description of the alert. Use GitHub's expression syntax for
+      dynamic values"
+    required: false
+    default: ""
+  severity:
+    description:
+      "Alert severity level (use your incident.io severity name, e.g.,
+      'critical', 'high', 'SEV1')"
+    required: false
+    default: "info"
+  custom-fields:
+    description:
+      "JSON object of additional custom fields to send to incident.io"
+    required: false
+    default: "{}"
+  deduplication-key:
+    description:
+      "Key for alert deduplication. Use GitHub's expression syntax for dynamic
+      values. Alerts with the same key will be deduplicated"
+    required: false
+    default: ""
+  alert-status:
+    description:
+      "Alert status: firing or resolved. Use 'resolved' to clear a previously
+      fired alert"
+    required: false
+    default: "firing"
+  source-url:
+    description:
+      "Optional URL to associate with the alert (e.g., link to logs, dashboard,
+      or related resource)"
+    required: false
+    default: ""
+
+outputs:
+  alert-id:
+    description: "ID of the created alert in incident.io"
+  alert-url:
+    description: "URL to view the alert in incident.io dashboard"
+
+runs:
+  using: "node24"
+  main: "dist/index.js"

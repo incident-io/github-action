@@ -1,0 +1,9 @@
+title = "gitleaks config for incident.io GitHub Action"
+
+# Exclude the bundled distribution directory
+# This contains third-party code (like @actions/core) with JSDoc examples
+# that trigger false positives
+[allowlist]
+paths = [
+  '''dist/'''
+]

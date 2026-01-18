@@ -1,0 +1,127 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to deploy to"
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+        default: "staging"
+      deployment_outcome:
+        description: "Deployment outcome to simulate"
+        required: true
+        type: choice
+        options:
+          - success
+          - failure
+        default: "success"
+
+permissions:
+  deployments: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'staging' }}
+
+    steps:
+      - name: Validate prerequisites
+        run: |
+          if [[ -z "${{ secrets.INCIDENT_IO_API_KEY }}" ]] || [[ -z "${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}" ]]; then
+            echo "❌ Missing required secrets for incident.io integration"
+            echo "   👉 Fix: See docs/SETUP.md Step 4"
+            exit 1
+          fi
+          echo "✅ Prerequisites validated"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Deploy
+        id: deploy
+        env:
+          DEPLOYMENT_OUTCOME: ${{ inputs.deployment_outcome }}
+        run: |
+          ./scripts/deploy.sh ${{ inputs.environment || 'staging' }}
+        continue-on-error: true
+
+      - name: Set deployment status
+        id: deployment-status
+        run: |
+          if [ "${{ steps.deploy.outcome }}" = "success" ]; then
+            echo "status=success" >> $GITHUB_OUTPUT
+          else
+            echo "status=failure" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Alert on Production Deployment Failure
+        if: |
+          steps.deploy.outcome == 'failure' &&
+          inputs.environment == 'production'
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "Production Deployment Failed: ${{ github.repository }}"
+          alert-description: |
+            🚨 **CRITICAL**: Production deployment has failed and requires immediate attention.
+
+            **Environment:** ${{ inputs.environment }}
+            **Status:** failure
+            **Deployed by:** ${{ github.actor }}
+            **Branch:** ${{ github.ref_name }}
+            **Commit:** ${{ github.sha }}
+            **Run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            **Immediate Actions:**
+            1. Review deployment logs for errors
+            2. Assess if rollback is needed
+            3. Check production health metrics
+            4. Notify on-call team if customer impact detected
+
+            **Rollback Available:** Yes - run `./scripts/rollback.sh`
+
+          severity: "critical"
+          deduplication-key: "deploy-${{ inputs.environment }}"
+          custom-fields: |
+            {
+              "service": "payment-api",
+              "team": "payments-team",
+              "environment": "${{ inputs.environment }}",
+              "deployment_id": "${{ github.run_id }}",
+              "deployed_by": "${{ github.actor }}",
+              "requires_immediate_response": true
+            }
+
+      - name: Resolve alert on successful deployment
+        if: |
+          steps.deploy.outcome == 'success' &&
+          inputs.environment == 'production'
+        uses: incident-io/github-action@v0
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "Production Deployment Failed: ${{ github.repository }}"
+          alert-status: "resolved"
+          deduplication-key: "deploy-${{ inputs.environment }}"
+
+      - name: Fail job if deployment failed
+        if: steps.deploy.outcome == 'failure'
+        run: exit 1

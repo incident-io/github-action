@@ -1,0 +1,226 @@
+name: End-to-end (integration) tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      test-severity:
+        description: "Test alert severity level"
+        required: false
+        default: "info"
+        type: choice
+        options:
+          - info
+          - warning
+          - error
+          - critical
+
+permissions:
+  contents: read
+
+jobs:
+  integration-test-api:
+    name: API Integration Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+
+      - name: Check API Key
+        id: check-key
+        env:
+          INCIDENT_IO_API_KEY: ${{ secrets.INCIDENT_IO_API_KEY }}
+          INCIDENT_IO_ALERT_SOURCE_ID:
+            ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+        run: |
+          if [ -n "$INCIDENT_IO_API_KEY" ] && [ -n "$INCIDENT_IO_ALERT_SOURCE_ID" ]; then
+            echo "has-key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        id: setup-node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install Dependencies
+        id: npm-ci
+        run: npm ci
+
+      - name: Run Integration Tests
+        id: integration-tests
+        if: steps.check-key.outputs.has-key == 'true'
+        env:
+          INCIDENT_IO_API_KEY: ${{ secrets.INCIDENT_IO_API_KEY }}
+          INCIDENT_IO_ALERT_SOURCE_ID:
+            ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+        run: npm test -- __tests__/incident-api.test.ts
+
+      - name: Skip Notice
+        if: steps.check-key.outputs.has-key == 'false'
+        run: |
+          echo "⚠️  Integration tests skipped - INCIDENT_IO_API_KEY or INCIDENT_IO_ALERT_SOURCE_ID environment variable not set"
+          echo "To enable integration tests:"
+          echo "1. Go to Settings → Secrets → Actions"
+          echo "2. Add INCIDENT_IO_API_KEY secret with your incident.io test API key"
+          echo "3. Add INCIDENT_IO_ALERT_SOURCE_ID secret with your incident.io alert source ID"
+
+  integration-test-action:
+    name: Action E2E Test
+    runs-on: ubuntu-latest
+    needs: integration-test-api
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+
+      - name: Check API Key
+        id: check-key
+        env:
+          INCIDENT_IO_API_KEY: ${{ secrets.INCIDENT_IO_API_KEY }}
+          INCIDENT_IO_ALERT_SOURCE_ID:
+            ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+        run: |
+          if [ -n "$INCIDENT_IO_API_KEY" ] && [ -n "$INCIDENT_IO_ALERT_SOURCE_ID" ]; then
+            echo "has-key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test Action E2E - Minimal
+        id: test-minimal
+        if: steps.check-key.outputs.has-key == 'true'
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] Minimal Alert"
+          severity: ${{ inputs.test-severity || 'info' }}
+
+      - name: Test Action E2E - Full Features
+        id: test-full
+        if: steps.check-key.outputs.has-key == 'true'
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] {{workflow}} in {{repo}}"
+          alert-description: |
+            Automated end-to-end test from CI pipeline.
+
+            **Workflow:** {{workflow}}
+            **Repository:** ${{ github.repository }}
+            **Triggered by:** ${{ github.actor }}
+            **Run:** [#${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            **Severity:** ${{ inputs.test-severity || 'info' }}
+
+            This is a test alert created by the integration test workflow.
+          severity: ${{ inputs.test-severity || 'info' }}
+          deduplication-key: "e2e-test-${{ github.run_id }}"
+          custom-fields: |
+            {
+              "test": true,
+              "runId": "${{ github.run_id }}",
+              "workflow": "Integration Tests",
+              "triggeredBy": "${{ github.actor }}",
+              "testType": "e2e_full_features",
+              "customField": "Integration Test Value"
+            }
+
+      - name: Test Action E2E - Template Variables
+        id: test-templates
+        if: steps.check-key.outputs.has-key == 'true'
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] Template Test - {{customVar}}"
+          alert-description: |
+            Testing custom values passed via custom-fields:
+            - Run ID: ${{ github.run_id }}
+            - Environment: test
+            - Service: github-action
+          severity: "info"
+          custom-fields: |
+            {
+              "customVar": "Custom Value",
+              "environment": "test",
+              "service": "github-action"
+            }
+
+      - name: Print Test Results
+        if: steps.check-key.outputs.has-key == 'true'
+        run: |
+          echo "### E2E Test Results"
+          echo ""
+          echo "#### Minimal Alert Test"
+          echo "- Alert ID: ${{ steps.test-minimal.outputs.alert-id }}"
+          echo "- Alert URL: ${{ steps.test-minimal.outputs.alert-url }}"
+          echo ""
+          echo "#### Full Features Test"
+          echo "- Alert ID: ${{ steps.test-full.outputs.alert-id }}"
+          echo "- Alert URL: ${{ steps.test-full.outputs.alert-url }}"
+          echo ""
+          echo "#### Template Variables Test"
+          echo "- Alert ID: ${{ steps.test-templates.outputs.alert-id }}"
+          echo "- Alert URL: ${{ steps.test-templates.outputs.alert-url }}"
+
+      - name: Cleanup - Resolve Minimal Alert
+        if: steps.check-key.outputs.has-key == 'true' && always()
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] Minimal Alert - Resolved"
+          alert-description: "Automatically resolved after E2E test"
+          severity: ${{ inputs.test-severity || 'info' }}
+          alert-status: "resolved"
+        continue-on-error: true
+
+      - name: Cleanup - Resolve Full Features Alert
+        if: steps.check-key.outputs.has-key == 'true' && always()
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] {{workflow}} in {{repo}} - Resolved"
+          alert-description: "Automatically resolved after E2E test"
+          severity: ${{ inputs.test-severity || 'info' }}
+          deduplication-key: "e2e-test-${{ github.run_id }}"
+          alert-status: "resolved"
+        continue-on-error: true
+
+      - name: Cleanup - Resolve Template Variables Alert
+        if: steps.check-key.outputs.has-key == 'true' && always()
+        uses: ./
+        with:
+          api-key: ${{ secrets.INCIDENT_IO_API_KEY }}
+          alert-source-id: ${{ secrets.INCIDENT_IO_ALERT_SOURCE_ID }}
+          alert-title: "[E2E Test] Template Test - Custom Value - Resolved"
+          alert-description: "Automatically resolved after E2E test"
+          severity: "info"
+          custom-fields: |
+            {
+              "customVar": "Custom Value",
+              "environment": "test",
+              "service": "github-action"
+            }
+          alert-status: "resolved"
+        continue-on-error: true
+
+      - name: Skip Notice
+        if: steps.check-key.outputs.has-key == 'false'
+        run: |
+          echo "⚠️  E2E tests skipped - INCIDENT_IO_API_KEY or INCIDENT_IO_ALERT_SOURCE_ID environment variable not set"
+          echo "To enable E2E tests:"
+          echo "1. Go to Settings → Secrets → Actions"
+          echo "2. Add INCIDENT_IO_API_KEY secret with your incident.io test API key"
+          echo "3. Add INCIDENT_IO_ALERT_SOURCE_ID secret with your incident.io alert source ID"
