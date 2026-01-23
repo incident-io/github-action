@@ -23,6 +23,7 @@ export function getAndValidateInputs(): ActionInputs {
     eventFilters: parseJsonInput("event-filters", {}),
     templateVariables: parseJsonInput("template-variables", {}),
     incidentAlertStatus: core.getInput("alert-status") || "firing",
+    notificationTag: core.getInput("notification-tag"),
   };
 
   try {
