@@ -22,6 +22,7 @@ const createMockInputs = (overrides?: Partial<ActionInputs>): ActionInputs => ({
   eventFilters: {},
   templateVariables: {},
   incidentAlertStatus: "firing",
+  notificationTag: "",
   ...overrides,
 });
 

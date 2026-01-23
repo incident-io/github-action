@@ -68,6 +68,12 @@ inputs:
       fired alert"
     required: false
     default: "firing"
+  notification-tag:
+    description:
+      "Optional tag for notification routing and categorization (e.g., 'ops',
+      'security', 'deployments')"
+    required: false
+    default: ""
 
 outputs:
   alert-id:

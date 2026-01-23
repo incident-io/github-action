@@ -144,10 +144,17 @@ async function runAction(): Promise<void> {
       workflow: handlerResult.context.workflow,
       runId: handlerResult.context.runId,
       runNumber: handlerResult.context.runNumber,
+      ...(inputs.notificationTag && {
+        notification_tag: inputs.notificationTag,
+      }),
     },
     source: "github-actions",
     source_url: `https://github.com/${handlerResult.context.repo}/actions/runs/${handlerResult.context.runId}`,
   };
+
+  if (inputs.notificationTag) {
+    core.info(`Notification tag: ${inputs.notificationTag}`);
+  }
 
   core.debug(`Alert request: ${JSON.stringify(alertRequest)}`);
 

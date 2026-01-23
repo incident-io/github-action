@@ -47974,6 +47974,7 @@ const ActionInputsSchema = objectType({
     eventFilters: recordType(unknownType()).catch({}),
     templateVariables: recordType(stringType()).catch({}),
     incidentAlertStatus: enumType(["firing", "resolved"]).default("firing"),
+    notificationTag: stringType().optional().default(""),
 });
 
 /**
@@ -47998,6 +47999,7 @@ function getAndValidateInputs() {
         eventFilters: parseJsonInput("event-filters", {}),
         templateVariables: parseJsonInput("template-variables", {}),
         incidentAlertStatus: coreExports.getInput("alert-status") || "firing",
+        notificationTag: coreExports.getInput("notification-tag"),
     };
     try {
         return ActionInputsSchema.parse(rawInputs);
@@ -48123,10 +48125,16 @@ async function runAction() {
             workflow: handlerResult.context.workflow,
             runId: handlerResult.context.runId,
             runNumber: handlerResult.context.runNumber,
+            ...(inputs.notificationTag && {
+                notification_tag: inputs.notificationTag,
+            }),
         },
         source: "github-actions",
         source_url: `https://github.com/${handlerResult.context.repo}/actions/runs/${handlerResult.context.runId}`,
     };
+    if (inputs.notificationTag) {
+        coreExports.info(`Notification tag: ${inputs.notificationTag}`);
+    }
     coreExports.debug(`Alert request: ${JSON.stringify(alertRequest)}`);
     // Dispatch alert to incident.io
     coreExports.info("Dispatching alert to incident.io...");

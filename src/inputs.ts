@@ -44,6 +44,7 @@ export const ActionInputsSchema = z.object({
   eventFilters: z.record(z.unknown()).catch({}),
   templateVariables: z.record(z.string()).catch({}),
   incidentAlertStatus: z.enum(["firing", "resolved"]).default("firing"),
+  notificationTag: z.string().optional().default(""),
 });
 
 /**
