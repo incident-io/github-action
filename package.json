@@ -76,7 +76,7 @@
     "eslint-plugin-prettier": "^5.5.4",
     "eslint-plugin-vitest": "^0.5.4",
     "make-coverage-badge": "^1.2.0",
-    "markdownlint-cli": "^0.47.0",
+    "markdownlint-cli": "^0.49.0",
     "prettier": "^3.7.4",
     "rollup": "^4.54.0",
     "textlint": "^15.5.0",
